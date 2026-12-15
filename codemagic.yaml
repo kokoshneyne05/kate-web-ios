@@ -1,0 +1,65 @@
+workflows:
+  kate-ipa:
+    name: Kate Web iOS 27 unsigned
+    instance_type: mac_mini_m2
+    max_build_duration: 18
+    environment:
+      xcode: "27.2"
+    scripts:
+      - name: Compile and package
+        script: |
+          set -euo pipefail
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          sdkver="$(xcrun --sdk iphoneos --show-sdk-version)"
+          xcodebuild -version
+          [[ "$sdkver" == 27.* ]]
+          app="Payload/Kate Web.app"
+          mkdir -p "$app"
+          xcrun --sdk iphoneos swiftc -sdk "$sdk" -target arm64-apple-ios27.0 \
+            -parse-as-library -swift-version 5 -O -framework SwiftUI -framework WebKit \
+            -framework UIKit KateWeb.swift -o "$app/KateWeb"
+          python3 - "$app" <<'PY'
+          import math, plistlib, pathlib, struct, sys, zlib
+          p = pathlib.Path(sys.argv[1])
+          with (p / 'Info.plist').open('wb') as f:
+              plistlib.dump({
+                  'CFBundleName':'KateWeb', 'CFBundleDisplayName':'Kate Web', 'CFBundleExecutable':'KateWeb',
+                  'CFBundleIdentifier':'com.personal.katewebios', 'CFBundlePackageType':'APPL',
+                  'CFBundleInfoDictionaryVersion':'6.0', 'CFBundleVersion':'1',
+                  'CFBundleShortVersionString':'1.0', 'CFBundleDevelopmentRegion':'ru',
+                  'CFBundleSupportedPlatforms':['iPhoneOS'], 'DTPlatformName':'iphoneos',
+                  'MinimumOSVersion':'27.0', 'UIDeviceFamily':[1, 2],
+                  'UILaunchScreen':{}, 'UIRequiresFullScreen':False,
+                  'UISupportedInterfaceOrientations':['UIInterfaceOrientationPortrait', 'UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight'],
+                  'UISupportedInterfaceOrientations~ipad':['UIInterfaceOrientationPortrait','UIInterfaceOrientationPortraitUpsideDown','UIInterfaceOrientationLandscapeLeft','UIInterfaceOrientationLandscapeRight'],
+                  'CFBundleIcons':{'CFBundlePrimaryIcon':{'CFBundleIconFiles':['AppIcon'], 'UIPrerenderedIcon':False}},
+              },f)
+          def item(t,d):
+              return struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d)&0xffffffff)
+          n=180
+          rows=[]
+          for y in range(n):
+              row=bytearray([0])
+              for x in range(n):
+                  blue=(64+y//25,92+y//30,132+y//40)
+                  body=(48<=x<=131 and 57<=y<=112) or (40<=x<=139 and 65<=y<=104)
+                  for cx,cy in ((48,65),(131,65),(48,104),(131,104)):
+                      body=body or (x-cx)**2+(y-cy)**2<=64
+                  tail=106<=y<=126 and 61<=x<=86-(y-106)
+                  line=61<=x<=118 and (75<=y<=80 or 89<=y<=94)
+                  row.extend(blue if (not body and not tail) or line else (242,247,252))
+              rows.append(bytes(row))
+          bits=b'\x89PNG\r\n\x1a\n'+item(b'IHDR',struct.pack('>IIBBBBB',n,n,8,2,0,0,0))+item(b'IDAT',zlib.compress(b''.join(rows)))+item(b'IEND',b'')
+          (p/'AppIcon.png').write_bytes(bits)
+          PY
+          plutil -lint "$app/Info.plist"
+          xcrun vtool -show-build "$app/KateWeb" | tee build-version.txt
+          grep -Eq 'minos[[:space:]]+27\.0' build-version.txt
+          grep -Eq 'platform[[:space:]]+IOS' build-version.txt
+          file "$app/KateWeb" | grep -q arm64
+          if codesign -dv "$app/KateWeb" 2>/dev/null; then codesign --remove-signature "$app/KateWeb"; fi
+          ditto -c -k --keepParent Payload Kate-Web-iOS27.ipa
+          unzip -tq Kate-Web-iOS27.ipa
+          shasum -a 256 Kate-Web-iOS27.ipa
+    artifacts:
+      - Kate-Web-iOS27.ipa
